@@ -115,6 +115,12 @@ async function tick(nowOverride) {
           await once(key + '_n', () => send(ctx, uid, { title: r.text, body: 'Still time ♡' + (from ? ' — ' + from : '') + ' · tap when it’s done', url: '#rem/' + r.id, tag: 'rem-' + r.id }));
       } }
   }
+  // V2.18: surprise gifts — tell them when one is released (now, or at its set time), and tell the sender when it's opened.
+  // Nothing goes out while a gift is still secret.
+  { const gifts = await coll('gifts');
+    for (const g of gifts) { const rel = g.releasedAt || g.releaseAt || 0;
+      if (rel && rel <= now && now - rel < 24 * 3600e3 && !g.openedAt && g.forUser) await once('gift_' + g.id, () => send(ctx, g.forUser, { title: name(ctx, g.fromUser) + ' has sent you a gift!', body: 'Tap to open it', url: '#gift/' + g.id, tag: 'gift-' + g.id }));
+      if (g.openedAt && now - g.openedAt < 15 * 60000 && g.openedAt <= now + 60000 && g.fromUser) await once('giftopen_' + g.id, () => send(ctx, g.fromUser, { title: name(ctx, g.forUser) + ' opened your gift ♡', body: g.name ? 'The surprise is out: ' + g.name : 'The surprise is out', url: '#gifts', tag: 'giftopen-' + g.id })); } }
   if (full) for (const u of users) {
     if (!subs.some(s => s.userId === u.id)) continue;
     const L = parts(u.tz, now); const o = other(ctx, u.id);

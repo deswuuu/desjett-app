@@ -150,7 +150,7 @@ function restoreScroll(y){ const tok = ++scrollTok; window.scrollTo(0, y); if (!
   const to = () => { if (tok === scrollTok && window.scrollY < y - 2) window.scrollTo(0, y); }; const stop = () => { if (tok === scrollTok) scrollTok++; }; window.addEventListener('touchmove', stop, { once: true, passive: true }); window.addEventListener('wheel', stop, { once: true, passive: true }); requestAnimationFrame(to); [120, 400, 900].forEach(ms => setTimeout(to, ms)); }
 function go(name, params){ const next = Object.assign({ name }, params||{}); const y = navTo(next); route = next; location.hash = '#' + name + (params && params.id ? '/' + params.id : ''); render(true); restoreScroll(y); }
 // "‹" on a page you can reach from several places goes back to wherever you came from (and your place there)
-const BACK_NAMES = { reminders: 'Reminders', home: 'Home', trips: 'Trips', days: 'Days', calendar: 'Calendar', memories: 'Memories', search: 'Search', wall: 'Photos', photos: 'Photos', moments: 'Moments', songs: 'Our songs', map: 'Map', budget: 'Budget', cat: 'Budget', lists: 'Lists', list: 'List', chat: 'Chat', profile: 'Profile' };
+const BACK_NAMES = { gifts: 'Gifts', reminders: 'Reminders', home: 'Home', trips: 'Trips', days: 'Days', calendar: 'Calendar', memories: 'Memories', search: 'Search', wall: 'Photos', photos: 'Photos', moments: 'Moments', songs: 'Our songs', map: 'Map', budget: 'Budget', cat: 'Budget', lists: 'Lists', list: 'List', chat: 'Chat', profile: 'Profile' };
 function backBtn(fallback, fallbackLabel){ const r = backRoute(); if (r && r.name !== route.name) { const t = r.name === 'trip' && r.id ? D.trip(r.id) : null; const label = t ? esc(t.city) : BACK_NAMES[r.name] || fallbackLabel; return `<button data-act="goBack|${fallback}">‹ ${label}</button>`; } return `<button data-go="${fallback}">‹ ${fallbackLabel}</button>`; }
 // the previous page, for the edge swipe
 function backRoute(){ const prev = navStack[navStack.length - 2]; if (!prev) return null; const [name, id] = prev.key.split('/'); return { name, id: id || undefined }; }
@@ -209,7 +209,7 @@ function render(nav){
   nav = nav === true; const y0 = window.scrollY; if (!nav) { app.style.minHeight = document.documentElement.scrollHeight + 'px'; clearTimeout(render.mh); render.mh = setTimeout(() => { app.style.minHeight = ''; }, 900); }
   if (!s.setup) return renderSetup(app);
   if (!D.me()) return renderWho(app);
-  const R = { notify: renderNotify, chat: renderChat, howto: renderHowto, gcal: renderGcal, cat: renderCategory, home: renderHome, trips: renderTrips, trip: renderTrip, days: renderDays, budget: renderBudget, photos: renderPhotos, day: renderDay, calendar: renderCalendar, profile: renderProfile, memories: renderMemories, between: renderBetween, emails: renderEmails, moments: renderMoments, lists: renderLists, list: renderList, wall: renderWall, search: renderSearch, money: renderMoney, cycle: renderCycle, songs: renderSongs, map: renderMap, import: renderImport, rem: renderRem, reminders: renderReminders };
+  const R = { notify: renderNotify, chat: renderChat, howto: renderHowto, gcal: renderGcal, cat: renderCategory, home: renderHome, trips: renderTrips, trip: renderTrip, days: renderDays, budget: renderBudget, photos: renderPhotos, day: renderDay, calendar: renderCalendar, profile: renderProfile, memories: renderMemories, between: renderBetween, emails: renderEmails, moments: renderMoments, lists: renderLists, list: renderList, wall: renderWall, search: renderSearch, money: renderMoney, cycle: renderCycle, songs: renderSongs, map: renderMap, import: renderImport, rem: renderRem, reminders: renderReminders, gift: renderGift, gifts: renderGifts };
   R.whatsnew = a => { wnForce = true; renderWhatsNew(a); };
   (needsWhatsNew() ? renderWhatsNew : (R[route.name] || renderHome))(app);
   bind(app); bindHold(app); updateBadge();
@@ -319,6 +319,7 @@ function renderHome(app){
     ${onThisDayHTML()}
     ${soon != null && soon >= 1 && soon <= 7 ? `<button class="glass pill row tap" style="display:flex" data-act="birthdaySheet|${other.id},${soonDate}"><span class="l">${esc(other.name)}'s birthday ${soon === 1 ? 'tomorrow' : 'in ' + soon + ' days'}</span><span style="font-size:13px;font-weight:500">${soonGift ? 'present wrapped ✓' : 'wrap a present ›'}</span></button>` : ''}
     <button class="glass pill row tap" style="display:flex" data-go="between"><span class="l">${MONTHS[now.getMonth()]} budget</span><span style="font-size:13px;font-weight:500">${money(D.envelopeMonthly())}</span></button>
+    ${giftHomeHTML()}
     ${remHomeHTML()}
     ${cycleHomeHTML()}
     <button class="glass pill row tap" style="display:flex" data-go="lists"><span class="l">Things to do together</span><span style="font-size:13px;font-weight:500">${(() => { const n = D.listItems().filter(i => !i.done).length; return n ? n + ' on the list ›' : 'start a list ›'; })()}</span></button>
@@ -1152,6 +1153,166 @@ ACT.pushOn = async () => {
 };
 ACT.pushOff = async () => { try { const reg = await navigator.serviceWorker.ready; const sub = await reg.pushManager.getSubscription(); if (sub) { await Store.remove(subId(sub)); await sub.unsubscribe(); } } catch (e) {} pushState.on = false; toast('Off on this phone'); render(); };
 ACT.pushTest = async () => { await Store.put('pushtest', { id: Store.uid(), userId: D.me().id, at: Date.now() }); toast('Sent — it should arrive in a few seconds'); };
+// ---------- V2.18: surprise gifts ----------
+// A gift is wrapped in secret (only its sender sees it), then released — now, or at a date and time. The other
+// person gets a notification and a present on Home; tapping through: "What's this?" → three taps on the present →
+// confetti + the first line → the second line → the big reveal → the closing line + photo → a ticket to keep.
+// With a song, the two lines after the present run on the song's clock so the reveal lands on its drop.
+const giftAt = g => g.releasedAt || g.releaseAt || 0;
+const giftLive = g => { const t = giftAt(g); return !!t && t <= Date.now(); };
+const giftsMine = () => { const me = (D.me() || {}).id; return Store.all('gifts').filter(g => g.fromUser === me || (g.forUser === me && giftLive(g))).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)); };
+const giftWhen = t => { const d = new Date(t); return DOW[d.getDay()] + ' ' + MON[d.getMonth()] + ' ' + d.getDate() + ', ' + timeIn(D.me(), d); };
+const giftStatus = g => g.openedAt ? 'Opened ' + giftWhen(g.openedAt) + ' ♡' : giftLive(g) ? 'Sent · not opened yet' : g.releaseAt ? 'Secret · goes out ' + giftWhen(g.releaseAt) : 'Secret · only you can see it';
+let giftTimer = 0;
+function giftHomeHTML(){
+  const me = D.me(); const mine = Store.all('gifts').filter(g => g.forUser === me.id);
+  // a gift set for later appears by itself when its time comes
+  clearTimeout(giftTimer); const next = mine.filter(g => !giftLive(g) && giftAt(g)).map(giftAt).sort((a, b) => a - b)[0]; if (next) giftTimer = setTimeout(() => { if (route.name === 'home') render(); }, Math.min(next - Date.now() + 800, 2147000000));
+  const g = mine.filter(g => giftLive(g) && !g.openedAt)[0]; if (!g) return '';
+  const from = D.user(g.fromUser) || {};
+  return `<button class="giftcard" data-go="gift/${g.id}"><span class="giftbox sm"><i></i><i></i><i></i><i></i><i></i></span><span class="gtx"><b>${esc(from.name || 'Someone')} sent you a gift!</b><span class="l">Tap to open it</span></span><span class="l">›</span></button>`;
+}
+function renderGifts(app){
+  const me = D.me(), o = D.other(); const all = giftsMine(); const sent = all.filter(g => g.fromUser === me.id), got = all.filter(g => g.fromUser !== me.id);
+  const card = (g, mine) => `<button class="remitem" data-act="${mine ? 'giftManage|' + g.id : 'giftOpen|' + g.id}"><div class="row"><span class="remtx"><b>${esc(g.name || 'A surprise')}</b></span><span class="l">${g.date ? fmtD(g.date) : ''} ›</span></div><div class="l" style="margin-top:4px">${mine ? esc(giftStatus(g)) : 'From ' + esc((D.user(g.fromUser) || {}).name || '') + (g.openedAt ? ' · tap to open it again' : ' · tap to open')}</div></button>`;
+  app.innerHTML = `<div class="screen"><div class="bar"><button data-go="profile">‹ Profile</button><span>Gifts</span></div><h1 class="hd">Gifts</h1>
+    <div class="sub" style="text-align:left;margin-top:-8px">Wrap a surprise${o ? ' for ' + esc(o.name) : ''}. It stays secret — only you can see it — until you send it, or at a date and time you set.</div>
+    ${sent.map(g => card(g, true)).join('')}
+    ${got.length ? `<div class="l" style="margin-top:8px">For you</div>` + got.map(g => card(g, false)).join('') : ''}
+    ${!all.length ? `<div class="empty">Nothing wrapped yet.</div>` : ''}
+    <button class="btn block" data-act="giftSheet">+ Wrap a surprise</button></div>${nav('')}`;
+}
+ACT.giftOpen = id => go('gift', { id });
+ACT.giftNew = () => { closeSheet(); ACT.giftSheet(); };
+ACT.giftManage = id => {
+  const g = Store.get('gifts', id); if (!g) return; const o = D.user(g.forUser) || {}; const live = giftLive(g);
+  const pad = n => String(n).padStart(2, '0'); const d0 = new Date(g.releaseAt || Date.now() + 3600e3); const dv = `${d0.getFullYear()}-${pad(d0.getMonth() + 1)}-${pad(d0.getDate())}T${pad(d0.getHours())}:${pad(d0.getMinutes())}`;
+  openSheet(`<div class="bar"><button data-act="closeSheet">Close</button><span>${esc(g.name || 'A surprise')}</span></div>
+    <div class="glass" style="font-size:13.5px">${esc(giftStatus(g))}${!live ? `<div class="l" style="margin-top:4px">${esc(o.name || 'They')} can't see this, and gets no notification, until it goes out.</div>` : ''}</div>
+    <button class="btn block lite" data-act="giftPreview|${g.id}">Preview it (only you see this)</button>
+    ${live ? '' : `<button class="btn block" data-act="giftRelease|${g.id}">Send it to ${esc(o.name || 'them')} now</button>
+      <div class="l" style="margin-top:6px">Or send it by itself at</div>
+      <div class="row" style="gap:8px"><input class="in" type="datetime-local" id="g-when" value="${dv}" style="flex:1;padding:9px 10px"><button class="btn sm" data-act="giftSchedule|${g.id}">${g.releaseAt ? 'Change' : 'Set'}</button></div>
+      <div class="l">Your time. ${g.releaseAt ? `<button class="lnk" data-act="giftUnschedule|${g.id}">Cancel the timer</button>` : ''}</div>`}
+    <div class="row" style="margin-top:14px">${g.openedAt ? '<span></span>' : `<button class="chip" data-act="giftSheet|${g.id}">Edit</button>`}<button class="chip" data-act="giftDelete|${g.id}" style="color:#B8627A">Delete</button></div>`);
+};
+ACT.giftPreview = id => { closeSheet(); const g = Store.get('gifts', id); if (g) playGift(g, true); };
+ACT.giftRelease = async id => { const g = Store.get('gifts', id); if (!g) return; const o = D.user(g.forUser) || {};
+  if (!await ask('Send it to ' + (o.name || 'them') + ' now?', { sub: 'A notification goes out within a minute, and the present appears on ' + (o.pal === 'puppy' ? 'his' : 'her') + ' Home. This can\'t be taken back.', ok: 'Send it' })) return;
+  await Store.put('gifts', Object.assign({}, g, { releasedAt: Date.now(), releaseAt: 0 })); closeSheet(); toast('Sent ♡'); render(); };
+ACT.giftSchedule = async id => { const g = Store.get('gifts', id); const v = ($('#g-when') || {}).value; const t = v ? new Date(v).getTime() : 0; if (!g || !t) return toast('Pick a date and time'); if (t <= Date.now()) return toast('That time has passed — pick a later one, or send it now');
+  await Store.put('gifts', Object.assign({}, g, { releaseAt: t, releasedAt: 0 })); closeSheet(); toast('It goes out ' + giftWhen(t)); render(); };
+ACT.giftUnschedule = async id => { const g = Store.get('gifts', id); if (!g) return; await Store.put('gifts', Object.assign({}, g, { releaseAt: 0 })); closeSheet(); toast('Timer cancelled — still secret'); render(); };
+ACT.giftDelete = async id => { const g = Store.get('gifts', id); if (!g) return; if (!await ask('Delete this gift?', { sub: giftLive(g) ? 'It disappears from both phones.' : 'It was never sent.', ok: 'Delete' })) return;
+  for (const a of [g.poster && g.poster.asset, g.poster && g.poster.thumb, g.photo && g.photo.asset, g.photo && g.photo.thumb, g.song && g.song.asset]) if (a) await Store.removeBlob(a);
+  await Store.remove(id); closeSheet(); render(); };
+// wrapping one
+ACT.giftSheet = id => {
+  const me = D.me(), o = D.other(); if (!o) return toast('This needs the two of you set up first');
+  const old = id ? Store.get('gifts', id) : null;
+  const g = old ? JSON.parse(JSON.stringify(old)) : { line1: 'Surprise!', line2: 'We’re going to…', name: '', lineup: '', closing: '', date: '', place: '', linkLabel: '', linkUrl: '', song: null };
+  const files = {}; const F = ['line1', 'line2', 'name', 'lineup', 'closing', 'date', 'place', 'linkLabel', 'linkUrl'];
+  const keep = () => { F.forEach(k => { const el = $('#g-' + k); if (el) g[k] = el.value; }); const st = $('#g-songtitle'), dr = $('#g-drop'); if (st) g._songTitle = st.value; if (dr) g._drop = dr.value; };
+  const thumb = k => files[k] ? `<img src="${URL.createObjectURL(files[k])}" alt="">` : g[k] ? `<img ${pvAttr(g[k])} alt="">` : '';
+  const fld = (k, label, ph, type) => `<label class="gfld"><span class="l">${label}</span><input class="in" id="g-${k}" ${type ? `type="${type}"` : ''} placeholder="${esc(ph || '')}" value="${esc(g[k] || '')}" maxlength="${k === 'linkUrl' ? 400 : 80}"></label>`;
+  const draw = () => `<div class="bar"><button data-act="closeSheet">Cancel</button><span>${old ? 'Edit the surprise' : 'Wrap a surprise'}</span><button data-act="giftSave" style="font-weight:600">Save</button></div>
+    <div class="l">For ${esc(o.name)} · it stays secret until you send it</div>
+    ${fld('line1', 'First, after the confetti', 'Surprise!')}${fld('line2', 'Then', 'We’re going to…')}
+    <div class="l" style="margin-top:14px">The big reveal</div>
+    ${fld('name', 'In huge letters', 'Crankdat')}${fld('lineup', 'Small line under it', 'with …')}
+    <div class="gpick"><span class="gth">${thumb('poster')}</span><button class="chip" data-act="giftPick|poster">${files.poster || g.poster ? 'Change the picture' : 'Add the picture (a poster)'}</button></div>
+    <div class="l" style="margin-top:14px">After the reveal</div>
+    ${fld('closing', 'Closing line', 'Can’t wait for Dec 19th!')}
+    <div class="gpick"><span class="gth">${thumb('photo')}</span><button class="chip" data-act="giftPick|photo">${files.photo || g.photo ? 'Change the photo' : 'Add a photo of you two'}</button></div>
+    <div class="l" style="margin-top:14px">The ticket at the end</div>
+    <div class="row" style="gap:8px;align-items:flex-end">${fld('date', 'Date', '', 'date')}${fld('place', 'Where', 'Pacific Coliseum')}</div>
+    ${fld('linkLabel', 'A button under it (optional)', 'Practice for the show!')}${fld('linkUrl', 'It opens this link', 'https://open.spotify.com/playlist/…')}
+    <div class="l" style="margin-top:14px">Music (optional)</div>
+    <div class="gpick"><button class="chip" data-act="giftPick|song">${files.song || g.song ? 'Change the song clip' : 'Add a song clip'}</button><span class="l" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(files.song ? files.song.name : g.song ? (g.song.title || 'Song added') : 'Starts on the third tap of the present')}</span></div>
+    ${files.song || g.song ? `<label class="gfld"><span class="l">The reveal lands this many seconds into the clip (its drop)</span><input class="in" id="g-drop" type="number" inputmode="decimal" step="0.05" min="2" max="60" value="${esc(String(g._drop != null ? g._drop : (g.song && g.song.drop) || 8))}"></label>` : ''}
+    <input type="file" id="g-file-poster" accept="image/*" hidden data-act="giftFile|poster" data-on="change"><input type="file" id="g-file-photo" accept="image/*" hidden data-act="giftFile|photo" data-on="change"><input type="file" id="g-file-song" accept="audio/*,.mp3,.m4a,.aac,.wav" hidden data-act="giftFile|song" data-on="change">`;
+  const redraw = () => { keep(); const sh = $('.sheet'); if (sh) { const y = sh.scrollTop; sh.innerHTML = '<div class="grip"></div>' + draw(); bind(sh); sh.scrollTop = y; } };
+  ACT.giftPick = k => { const f = $('#g-file-' + k); if (f) f.click(); };
+  ACT.giftFile = (k, el) => { const f = el.files && el.files[0]; if (!f) return; if (k === 'song' && f.size > 12 * 1048576) return toast('That clip is over 12 MB — use a shorter one'); files[k] = f; redraw(); };
+  let saving = false;
+  ACT.giftSave = async () => { if (saving) return; keep(); F.forEach(k => g[k] = (g[k] || '').trim()); if (!g.name) return toast('What\'s the big reveal? Fill in the huge letters');
+    if (g.linkUrl && !/^https?:\/\//i.test(g.linkUrl)) return toast('The link should start with https://'); if (g.linkUrl && !g.linkLabel) g.linkLabel = 'Open';
+    saving = true; toast('Wrapping…');
+    try {
+      for (const k of ['poster', 'photo']) if (files[k]) { const prev = g[k]; const ph = await storePhoto(files[k]); g[k] = { asset: ph.asset, thumb: ph.thumb || '' }; if (prev) { for (const a of [prev.asset, prev.thumb]) if (a) Store.removeBlob(a); } }
+      if (files.song) { const prev = g.song; const ext = ((files.song.name || '').split('.').pop() || 'mp3').toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp3'; g.song = { asset: await Store.putBlob(files.song, ext), title: (files.song.name || '').replace(/\.\w+$/, '') }; if (prev && prev.asset) Store.removeBlob(prev.asset); }
+      if (g.song) { const d = parseFloat(g._drop); g.song.drop = d >= 2 && d <= 60 ? d : (g.song.drop || 8); }
+      delete g._drop; delete g._songTitle;
+      await Store.put('gifts', Object.assign(g, { id: old ? old.id : 'gift_' + Store.uid(), fromUser: old ? old.fromUser : me.id, forUser: old ? old.forUser : o.id, createdAt: old ? old.createdAt : Date.now() }));
+    } catch (e) { saving = false; return toast('Couldn\'t save that — try again'); }
+    closeSheet(); toast(old ? 'Saved' : 'Wrapped — still secret'); if (route.name !== 'gifts') go('gifts'); else render(); };
+  openSheet(draw(), null, 'tall');
+};
+// the page a notification (or the present on Home) opens
+function renderGift(app){
+  const me = D.me(), g = Store.get('gifts', route.id); const mine = g && g.fromUser === me.id; const ok = g && (mine || (g.forUser === me.id && giftLive(g)));
+  app.innerHTML = `<div class="screen"><div class="bar"><button data-go="home">‹ Home</button><span>Gift</span></div>${ok ? '' : `<div class="empty">Nothing to open here yet.</div>`}</div>${nav('home')}`;
+  if (ok && !$('.giftov')) playGift(g, mine);
+}
+function playGift(g, preview){
+  const me = D.me(), from = D.user(g.fromUser) || {}, to = D.user(g.forUser) || {};
+  if (!$('#gift-font')) { const l = document.createElement('link'); l.id = 'gift-font'; l.rel = 'stylesheet'; l.href = 'https://fonts.googleapis.com/css2?family=Anton&display=swap'; document.head.appendChild(l); }
+  document.querySelectorAll('.giftov').forEach(x => x.remove());
+  const ov = document.createElement('div'); ov.className = 'giftov'; document.body.appendChild(ov);
+  let step = 0, taps = 0, audio = null, raf = 0, ready = false, closed = false, since = 0, wasPlaying = false; const U = {};
+  const drop = g.song ? (g.song.drop || 8) : 5;
+  const pal = `<i class="pal ${esc(from.pal || '')}"></i>`;
+  const cols = ['#4B5741', '#A9B598', '#E8C4CE', '#6E4453', '#F6E39A', '#C4D4E6', '#D9DDCB'];
+  const confetti = () => { let h = ''; for (let i = 0; i < 90; i++) { const a = Math.random() * Math.PI * 2, d = 120 + Math.random() * 440; h += `<i style="width:${7 + Math.round(Math.random() * 7)}px;height:${10 + Math.round(Math.random() * 12)}px;border-radius:${i % 5 ? '2px' : '50%'};background:${cols[i % cols.length]};--dx:${Math.round(Math.cos(a) * d * 0.6)}px;--dy:${Math.round(Math.sin(a) * d - 260)}px;--r:${Math.round(Math.random() * 360 - 180)}deg;animation-duration:${(2.6 + Math.random() * 1.8).toFixed(2)}s;animation-delay:${(Math.random() * 0.15).toFixed(2)}s"></i>`; } return `<div class="gconf" aria-hidden="true">${h}</div>`; };
+  const img = (k, cls, alt) => U[k] ? `<img class="${cls}" src="${U[k]}" alt="${esc(alt || '')}">` : '';
+  const HINT = ['Go on, give it a tap', 'Ooh, something’s in there…', 'Almost there!'];
+  const box = `<span class="giftbox"><i></i><i></i><i></i><i></i><i></i></span>`;
+  const stopAudio = () => { if (audio) { try { audio.pause(); } catch (e) {} } };
+  const close = () => { if (closed) return; closed = true; cancelAnimationFrame(raf); stopAudio(); if (audio) { audio.removeAttribute('src'); audio = null; } document.removeEventListener('visibilitychange', onVis); ov.remove(); if (route.name === 'gift') go(preview ? 'gifts' : 'home'); else render(); };
+  const onVis = () => { if (!audio) return; if (document.visibilityState !== 'visible') { wasPlaying = !audio.paused; audio.pause(); } else if (wasPlaying && step >= 3) audio.play().catch(() => {}); };
+  document.addEventListener('visibilitychange', onVis);
+  const ticket = () => { const names = [from, to].map(u => (u.name || '').toUpperCase()).filter(Boolean).join(' + '); const acts = (g.lineup || '').replace(/^with\s+/i, '').split(/\s*[·,|\/]\s*|\s+\+\s+/).filter(Boolean);
+    const d = g.date ? parseDate(g.date) : null; const left = g.date ? daysBetween(todayIn(me), g.date) : null;
+    const rows = [d ? ['WHEN', DOW[d.getDay()].toUpperCase() + ' ' + MON[d.getMonth()].toUpperCase() + ' ' + d.getDate()] : null, g.place ? ['WHERE', g.place.toUpperCase()] : null, acts.length ? ['WITH', acts.length > 2 ? acts[0].toUpperCase() + ' + ' + (acts.length - 1) + ' MORE' : acts.join(' + ').toUpperCase()] : null].filter(Boolean);
+    const planned = !!Store.get('moments', 'plan_' + g.id);
+    return `<div class="gtop">${pal} From ${esc(from.name || '')}, with love</div>
+      <div class="gticket">${img('poster', 'gtposter', g.name)}<div class="gtbody"><div class="gmono">ADMIT TWO · ${esc(names)}</div><div class="gtname">${esc(g.name)}</div>${rows.map(r => `<div class="gmono grow"><span>${r[0]}</span><b>${esc(r[1])}</b></div>`).join('')}</div>
+        ${left != null && left >= 0 ? `<div class="gtear"></div><div class="gleft">${left === 0 ? 'Today!' : left === 1 ? 'Tomorrow!' : left + ' days to go'}</div>` : ''}</div>
+      <div class="gbtns">${g.date ? `<button class="btn" data-g="cal" ${planned ? 'disabled' : ''}>${planned ? 'In our calendar ✓' : 'Add to our calendar'}</button>` : ''}<button class="btn lite" data-g="again">Open again</button></div>
+      ${g.linkUrl ? `<a class="btn glink" href="${esc(g.linkUrl)}" target="_blank" rel="noopener">${esc(g.linkLabel || 'Open')}</a>` : ''}
+      <button class="gdone" data-g="close">Done</button>`; };
+  const show = n => { step = n; since = Date.now(); ov.dataset.step = n; ov.classList.toggle('dark', n === 5);
+    const x = `<button class="gx" data-g="close" aria-label="Close">✕</button>${preview ? '<span class="gprev">Preview · only you see this</span>' : ''}`;
+    ov.innerHTML = x + (
+      n === 0 ? `<button class="gfull" data-g="next"><span class="gbig a-fade">What’s this?</span><span class="gfoot">${g.song ? `<span class="gsound a-fade2"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>Turn your sound on</span>` : ''}<span class="ghint" id="g-hint">${ready ? 'Tap to find out' : 'One second…'}</span></span></button>`
+      : n === 2 ? `<div class="gpresent a-fade"><i class="pal ${esc(from.pal || '')} gpal"></i><div class="gfrom">A present from ${esc(from.name || '')}</div><div class="ghint2" id="g-hint2">${HINT[0]}</div></div><button class="gboxbtn s0" data-g="tap" aria-label="Tap the present">${box}</button><div class="gpips"><i></i><i></i><i></i></div>`
+      : n === 3 ? confetti() + `<div class="gfull"><span class="gbig xl a-pop">${esc(g.line1 || 'Surprise!')}</span></div>`
+      : n === 4 ? `<div class="gfull"><span class="gbig a-fade">${esc(g.line2 || '')}</span></div>`
+      : n === 5 ? `<button class="gfull left" data-g="next">${img('poster', 'gposter a-fade', g.name)}<span class="gname a-slam">${esc(g.name)}</span>${g.lineup ? `<span class="glineup a-fade3">${esc(g.lineup)}</span>` : ''}</button><div class="gtap a-fade4">Tap anywhere</div>`
+      : n === 6 ? `<button class="gfull" data-g="next"><span class="gbig a-fade">${esc(g.closing || 'See you there!').replace(/\s+(\S+\s+\S+)$/, '<br>$1')}</span><span class="glove a-fade2">${pal} love, ${esc(from.name || '')}</span>${img('photo', 'gphoto a-fade3', 'The two of you')}<span class="ghint a-breathe" style="margin-top:26px">Tap for your ticket</span></button>`
+      : `<div class="gscroll">${ticket()}</div>`); };
+  const runTimed = () => { const t0 = performance.now();
+    const tick = () => { if (closed || step > 4) return; const t = audio && !audio.paused && audio.currentTime > 0.05 ? audio.currentTime : (performance.now() - t0) / 1000;
+      if (step === 3 && t >= drop / 2) show(4); if (step === 4 && t >= drop - 0.12) { show(5); opened(); return; } raf = requestAnimationFrame(tick); }; raf = requestAnimationFrame(tick); };
+  const opened = () => { if (preview) return; const cur = Store.get('gifts', g.id); if (cur && !cur.openedAt) Store.put('gifts', Object.assign({}, cur, { openedAt: Date.now() })); };
+  ov.addEventListener('click', async e => { const el = e.target.closest('[data-g]'); if (!el) return; const k = el.dataset.g;
+    if (k === 'close') return close();
+    if (k === 'next') { if (step === 0) { if (!ready) return; if (U.song && !audio) { audio = new Audio(U.song); audio.preload = 'auto'; audio.muted = true; audio.play().then(() => { if (step < 3 && audio) { audio.pause(); audio.currentTime = 0; audio.muted = false; } }).catch(() => { if (audio) audio.muted = false; }); } return show(2); }
+      if (Date.now() - since < 900) return; return show(step + 1); }
+    if (k === 'tap') { taps++; if (taps < 3) { el.className = 'gboxbtn s' + taps; const h = $('#g-hint2'); if (h) h.textContent = HINT[taps]; ov.querySelectorAll('.gpips i').forEach((p, i) => p.classList.toggle('on', i < taps)); return; }
+      taps = 0; if (audio) { try { audio.muted = false; audio.currentTime = 0; } catch (err) {} audio.play().catch(() => {}); } show(3); return runTimed(); }
+    if (k === 'again') { cancelAnimationFrame(raf); stopAudio(); if (audio) { try { audio.currentTime = 0; } catch (err) {} } taps = 0; return show(2); }
+    if (k === 'cal') { if (preview) return toast('In the preview this does nothing — on ' + (to.name || 'their') + '\'s phone it adds the date to your calendar');
+      if (!Store.get('moments', 'plan_' + g.id)) await Store.put('moments', { id: 'plan_' + g.id, kind: 'plan', title: g.name + (g.place ? ' · ' + g.place : ''), date: g.date, time: '', who: 'both', hidden: false, note: '', authorId: me.id, createdAt: Date.now(), tripId: (D.tripForDate(g.date) || {}).id || '' });
+      el.disabled = true; el.textContent = 'In our calendar ✓'; return; } });
+  show(0);
+  // get the pictures, the song and the lettering onto the phone before the first tap, so nothing lags behind the music
+  (async () => { const wait = (p, ms) => Promise.race([p, new Promise(r => setTimeout(r, ms))]);
+    const pic = async k => { if (!g[k] || !g[k].asset) return; const u = await Store.blobUrl(g[k].asset).catch(() => null); if (!u) return; U[k] = u; const im = new Image(); im.src = u; if (im.decode) await im.decode().catch(() => {}); };
+    const song = async () => { if (!g.song || !g.song.asset) return; const u = await Store.blobUrl(g.song.asset).catch(() => null); if (u) U.song = u; };
+    await wait(Promise.all([pic('poster'), pic('photo'), song(), document.fonts && document.fonts.load ? document.fonts.load('78px Anton').catch(() => {}) : null]), 15000);
+    ready = true; const h = $('#g-hint'); if (h && step === 0) { h.textContent = 'Tap to find out'; h.classList.add('a-breathe'); } })();
+}
 // ---------- V2.16: reminders for each other (or yourselves) ----------
 // A reminder is a message, a time in that person's own time zone, and days (or one date). The notify function
 // checks every minute; it can ask for a ✓ (tap the notification → "Done"), nudge once 45 minutes later if there's
@@ -1400,7 +1561,7 @@ function renderProfile(app){
     <div class="glass"><div class="row"><span style="font-size:13.5px">Photos</span><div class="seg" style="width:150px"><button class="${s.photoStyle==='polaroid'?'on':''}" data-act="photoStyle|polaroid">Polaroid</button><button class="${s.photoStyle==='clean'?'on':''}" data-act="photoStyle|clean">Clean</button></div></div></div>
     <div class="glass"><div class="row"><span style="font-size:13.5px">Sky</span><div class="seg" style="width:200px"><button class="${(s.sky||'auto')==='auto'?'on':''}" data-act="sky|auto">Follow</button><button class="${s.sky==='light'?'on':''}" data-act="sky|light">Light</button><button class="${s.sky==='dark'?'on':''}" data-act="sky|dark">Dark</button></div></div></div>
     <div class="glass"><div class="row"><span style="font-size:13.5px">Where I am</span><select class="in" style="width:auto;padding:6px 10px;font-size:12px" data-act="myCity" data-on="change">${Object.keys(CITIES).map(c => `<option ${me.city===c?'selected':''}>${c}</option>`).join('')}</select></div></div>
-    <div class="list" style="font-size:13.5px"><div class="row"><span>Together since</span><input class="in" type="date" value="${esc(s.anniversary||'')}" data-act="anniEdit" data-on="change" style="width:auto;padding:6px 10px;font-size:12px"></div><div class="row"><span>My birthday</span><input class="in" type="date" value="${esc(me.birthday||'')}" data-act="bdayEdit|${me.id}" data-on="change" style="width:auto;padding:6px 10px;font-size:12px"></div>${D.other() ? `<div class="row"><span>${esc(D.other().name)}'s birthday</span><input class="in" type="date" value="${esc(D.other().birthday||'')}" data-act="bdayEdit|${D.other().id}" data-on="change" style="width:auto;padding:6px 10px;font-size:12px"></div>` : ''}<button class="row" data-go="gcal"><span>Google Calendar</span><span class="l">${(me.icsUrls||[]).length ? 'live · ' + me.icsUrls.length : 'connect'} ›</span></button><button class="row" data-go="emails"><span>Trip emails</span><span class="l">›</span></button><button class="row" data-go="reminders"><span>Reminders</span><span class="l">${Store.all('reminders').length || ''} ›</span></button><button class="row" data-go="notify"><span>Notifications</span><span class="l">${pushState.on ? 'on' : 'off'} ›</span></button><button class="row" data-go="chat"><span>Chat</span><span class="l">${D.bubbles().length} ›</span></button><button class="row" data-go="search"><span>Search</span><span class="l">memories, notes, songs, chat ›</span></button><button class="row" data-go="money"><span>My money</span><span class="l">only you ›</span></button><button class="row" data-go="cycle"><span>Cycle</span><span class="l">›</span></button><button class="row" data-act="howto"><span>How it works</span><span class="l">›</span></button><button class="row" data-act="whatsNew"><span>What's new</span><span class="l">v${APP_VERSION} ›</span></button><button class="row" data-act="exportAll"><span>Export everything</span><span class="l">backup ›</span></button><button class="row" data-act="importAll"><span>Restore a backup</span><span class="l">›</span></button><button class="row" data-act="storageSheet"><span>Storage</span><span class="l">how full ›</span></button>
+    <div class="list" style="font-size:13.5px"><div class="row"><span>Together since</span><input class="in" type="date" value="${esc(s.anniversary||'')}" data-act="anniEdit" data-on="change" style="width:auto;padding:6px 10px;font-size:12px"></div><div class="row"><span>My birthday</span><input class="in" type="date" value="${esc(me.birthday||'')}" data-act="bdayEdit|${me.id}" data-on="change" style="width:auto;padding:6px 10px;font-size:12px"></div>${D.other() ? `<div class="row"><span>${esc(D.other().name)}'s birthday</span><input class="in" type="date" value="${esc(D.other().birthday||'')}" data-act="bdayEdit|${D.other().id}" data-on="change" style="width:auto;padding:6px 10px;font-size:12px"></div>` : ''}<button class="row" data-go="gcal"><span>Google Calendar</span><span class="l">${(me.icsUrls||[]).length ? 'live · ' + me.icsUrls.length : 'connect'} ›</span></button><button class="row" data-go="emails"><span>Trip emails</span><span class="l">›</span></button>${giftsMine().length ? `<button class="row" data-go="gifts"><span>Gifts</span><span class="l">${giftsMine().length} ›</span></button>` : ''}<button class="row" data-go="reminders"><span>Reminders</span><span class="l">${Store.all('reminders').length || ''} ›</span></button><button class="row" data-go="notify"><span>Notifications</span><span class="l">${pushState.on ? 'on' : 'off'} ›</span></button><button class="row" data-go="chat"><span>Chat</span><span class="l">${D.bubbles().length} ›</span></button><button class="row" data-go="search"><span>Search</span><span class="l">memories, notes, songs, chat ›</span></button><button class="row" data-go="money"><span>My money</span><span class="l">only you ›</span></button><button class="row" data-go="cycle"><span>Cycle</span><span class="l">›</span></button><button class="row" data-act="howto"><span>How it works</span><span class="l">›</span></button><button class="row" data-act="whatsNew"><span>What's new</span><span class="l">v${APP_VERSION} ›</span></button><button class="row" data-act="exportAll"><span>Export everything</span><span class="l">backup ›</span></button><button class="row" data-act="importAll"><span>Restore a backup</span><span class="l">›</span></button><button class="row" data-act="storageSheet"><span>Storage</span><span class="l">how full ›</span></button>
     ${Store.mode === 'supabase' ? `<button class="row" data-act="${Store.user?'signout':'signinSheet'}"><span>${Store.user ? 'Signed in · ' + esc(Store.user.email) : 'Sign in to sync'}</span><span class="l">›</span></button>` : `<div class="row"><span>Sync</span><span class="l">local only · add Supabase keys</span></div>`}
     <button class="row" data-act="switchUser"><span>Switch person</span><span class="l">›</span></button><button class="row" data-act="resetAll"><span class="muted">Start over</span><span class="l">›</span></button></div>
   </div>${nav('')}`;
@@ -2054,7 +2215,7 @@ ACT.impSave = async () => {
   toast(made + ' memor' + (made === 1 ? 'y' : 'ies') + ' added'); if (tripId) go('days', { id: tripId }); else go('memories');
 };
 // the + on Home: one memory, or a pile of photos
-ACT.homeAdd = () => openSheet(`<div class="bar"><button data-act="closeSheet">Close</button><span>Add</span></div><div class="list" style="font-size:13.5px">${rowBtn('newMoment', 'New memory', 'A message, photos, voice, song or cost')}${rowBtn('importStart', 'Import photos & videos', 'A pile of them, sorted into days and moments')}${rowBtn('tripAdd', 'New trip', 'City and dates, or from a booking')}${rowBtn('bookingSheet', 'Add a booking', 'Tickets, reservations, flights, stays — from the email or PDF')}${rowBtn('spendNew', 'Log my spending', 'My money — only you see it')}${rowBtn('remNew', 'Set a reminder', 'A notification at a time you choose — like lunch for ' + esc((D.other() || D.me()).name))}</div>`);
+ACT.homeAdd = () => openSheet(`<div class="bar"><button data-act="closeSheet">Close</button><span>Add</span></div><div class="list" style="font-size:13.5px">${rowBtn('newMoment', 'New memory', 'A message, photos, voice, song or cost')}${rowBtn('importStart', 'Import photos & videos', 'A pile of them, sorted into days and moments')}${rowBtn('tripAdd', 'New trip', 'City and dates, or from a booking')}${rowBtn('bookingSheet', 'Add a booking', 'Tickets, reservations, flights, stays — from the email or PDF')}${rowBtn('spendNew', 'Log my spending', 'My money — only you see it')}${giftsMine().length ? rowBtn('giftNew', 'Wrap a surprise', 'A secret gift to tap open — sent when you choose') : ''}${rowBtn('remNew', 'Set a reminder', 'A notification at a time you choose — like lunch for ' + esc((D.other() || D.me()).name))}</div>`);
 
 // ---------- V2.9: export everything / restore ----------
 // One zip: every photo, voice note, chat photo and sticker in folders by date, readable text files,
@@ -2063,6 +2224,7 @@ function exportScope(){ const me = D.me().id; const hide = new Set();
   // surprises stay surprises: the other person's unopened presents, wishes, hidden occasions and hidden plans
   Store.all('presents').forEach(p => { if (p.fromUser !== me && !(p.forUser === me && todayIn(D.me()) >= p.date)) hide.add(p.id); });
   Store.all('wishes').forEach(w => { if (w.userId !== me) hide.add(w.id); });
+  Store.all('gifts').forEach(g => { if (g.fromUser !== me && !(g.forUser === me && giftLive(g))) hide.add(g.id); });
   Store.all('trips').forEach(t => { if (t.occasion && t.secret && t.authorId && t.authorId !== me) hide.add(t.id); });
   Store.all('moments').forEach(m => { if ((m.kind === 'plan' && m.hidden && m.authorId && m.authorId !== me) || hide.has(m.tripId)) hide.add(m.id); });
   ['push', 'pushtest', 'pushlog'].forEach(c => Store.all(c).forEach(x => hide.add(x.id)));
@@ -2414,9 +2576,10 @@ function searchResults(raw){ const q = norm(raw.trim()); if (q.length < 2) retur
   const lis = D.listItems().filter(i => norm(i.text + ' ' + (i.note || '') + ' ' + (i.city || '')).includes(q)); if (lis.length) groups.push(`<div class="l">Lists</div><div class="list">${lis.map(i => `<button class="row" data-go="list/${i.list}"><span style="text-align:left">${i.done ? '✓ ' : ''}${snippet(i.text + (i.note ? ' — ' + i.note : ''), q)}</span><span class="l">${esc((D.lists().find(l => l.key === i.list) || {}).label || '')}</span></button>`).join('')}</div>`);
   const chat = D.bubbles().filter(b => !b.auto && b.text && norm(b.text).includes(q)).sort((a, b) => b.at - a.at); if (chat.length) groups.push(`<div class="l">Chat · ${chat.length}</div><div class="list">${chat.slice(0, 30).map(b => `<button class="row" data-act="searchChat|${b.id}"><span style="display:flex;gap:8px;align-items:center;text-align:left">${palOf(b.userId)}<span>${snippet(b.text, q)}</span></span><span class="l">${fmtD(isoDate(new Date(b.at)))}</span></button>`).join('')}</div>`);
   return groups.join('') || `<div class="empty">Nothing for “${esc(raw.trim())}”.</div>`; }
+const giftSearchRow = q => /^\s*(gift|surprise|present|wrap)/i.test(q || '') ? `<button class="row" data-go="gifts" style="width:100%"><span>Wrap a surprise</span><span class="l">a secret gift ›</span></button>` : '';
 function renderSearch(app){
-  app.innerHTML = `<div class="screen"><div class="bar"><button data-go="memories">‹ Memories</button><span>Search</span></div><input class="in" id="sq" placeholder="Search memories, notes, songs, places, lists, chat" value="${esc(searchQ)}" autocomplete="off" enterkeyhint="search"><div id="sr" class="sres">${searchResults(searchQ)}</div></div>${nav('memories')}`;
-  const inp = $('#sq'); let tm = null; inp.oninput = () => { searchQ = inp.value; clearTimeout(tm); tm = setTimeout(() => { const r = $('#sr'); if (r) { r.innerHTML = searchResults(searchQ); bind(r); } }, 120); }; if (!searchQ) setTimeout(() => inp.focus(), 50);
+  app.innerHTML = `<div class="screen"><div class="bar"><button data-go="memories">‹ Memories</button><span>Search</span></div><input class="in" id="sq" placeholder="Search memories, notes, songs, places, lists, chat" value="${esc(searchQ)}" autocomplete="off" enterkeyhint="search"><div id="sr" class="sres">${giftSearchRow(searchQ)}${searchResults(searchQ)}</div></div>${nav('memories')}`;
+  const inp = $('#sq'); let tm = null; inp.oninput = () => { searchQ = inp.value; clearTimeout(tm); tm = setTimeout(() => { const r = $('#sr'); if (r) { r.innerHTML = giftSearchRow(searchQ) + searchResults(searchQ); bind(r); } }, 120); }; if (!searchQ) setTimeout(() => inp.focus(), 50);
 }
 ACT.searchChat = id => { go('chat'); setTimeout(() => { const el = [...document.querySelectorAll('.msg')].find(x => x.dataset.id === id); if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); } }, 150); };
 
@@ -2434,14 +2597,14 @@ const APP_VERSION = '2.17'; const WN_VERSIONS = ['2.10', '2.11', '2.12', '2.13',
 // V2.16.1: a new version was deployed while the app was open (iPhone keeps Home Screen apps running, so a tapped
 // notification brings back the old page). Each time the app opens or comes back, check version.json and reload into
 // the new one — unless you're in the middle of something, then offer it. APP_BUILD must match app/version.json.
-const APP_BUILD = '2.17.1';
+const APP_BUILD = '2.18';
 const verNewer = (a, b) => { const x = String(a || '').split('.').map(n => +n || 0), y = String(b || '').split('.').map(n => +n || 0); for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; };
 async function checkUpdate(){
   if (!location.protocol.startsWith('http')) return;
   try { const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' }); if (!r.ok) return; const v = await r.json(); if (!v || !verNewer(v.version, APP_BUILD)) return;
     let tried = ''; try { tried = sessionStorage.getItem('dj.updTried') || ''; } catch (e) {} if (tried === v.version) return;
     const reload = async () => { try { sessionStorage.setItem('dj.updTried', v.version); } catch (e) {} try { const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration(); if (reg) await reg.update(); } catch (e) {} location.reload(); };
-    const a = document.activeElement; const busy = $('.sheet') || $('.trimov') || $('.askbox') || imp || (a && /INPUT|TEXTAREA|SELECT/.test(a.tagName));
+    const a = document.activeElement; const busy = $('.sheet') || $('.trimov') || $('.giftov') || $('.askbox') || imp || (a && /INPUT|TEXTAREA|SELECT/.test(a.tagName));
     if (!busy) return reload();
     if ($('.updbar')) return; const bar = document.createElement('button'); bar.className = 'updbar'; bar.textContent = 'New version ready — tap to update ♡'; bar.onclick = reload; document.body.appendChild(bar);
   } catch (e) {} }
