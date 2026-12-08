@@ -1259,7 +1259,26 @@ function playGift(g, preview){
   if (!$('#gift-font')) { const l = document.createElement('link'); l.id = 'gift-font'; l.rel = 'stylesheet'; l.href = 'https://fonts.googleapis.com/css2?family=Anton&display=swap'; document.head.appendChild(l); }
   document.querySelectorAll('.giftov').forEach(x => x.remove());
   const ov = document.createElement('div'); ov.className = 'giftov'; document.body.appendChild(ov);
-  let step = 0, taps = 0, audio = null, raf = 0, ready = false, closed = false, since = 0, wasPlaying = false; const U = {};
+  let step = 0, taps = 0, raf = 0, ready = false, closed = false, since = 0; const U = {};
+  // V2.18.1 music. iPhones are fussy about sound from a web app, so the song is decoded up front and played through
+  // Web Audio (it starts exactly on the tap and gives an exact clock for the reveal); a silent <audio> loop runs beside
+  // it so the iPhone's ring/silent switch doesn't mute it; a plain <audio> of the song is the fallback if decoding fails.
+  const M = { state: g.song ? 'loading' : 'none', bytes: null, ctx: null, buf: null, src: null, el: null, hush: null, clock: null, on: false }; ov._music = M;
+  const sndNote = () => { const n = $('#g-snd'); if (n) n.textContent = M.state === 'ready' ? '♪ Song ready' : M.state === 'fallback' ? '♪ Song ready (basic player)' : M.state === 'failed' ? '♪ The song couldn\'t load on this device' : M.state === 'loading' ? '♪ Getting the song…' : ''; };
+  const silentUri = () => { const n = 4000, b = new Uint8Array(44 + n), v = new DataView(b.buffer); const W = (o, t) => { for (let i = 0; i < t.length; i++) b[o + i] = t.charCodeAt(i); };
+    W(0, 'RIFF'); v.setUint32(4, 36 + n, true); W(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 8000, true); v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); W(36, 'data'); v.setUint32(40, n, true); b.fill(128, 44);
+    let t = ''; for (let i = 0; i < b.length; i++) t += String.fromCharCode(b[i]); return 'data:audio/wav;base64,' + btoa(t); };
+  const decode = () => new Promise(res => { if (!M.bytes) return res(false); try { const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return res(false); if (!M.ctx) M.ctx = new AC();
+      const ok = b => { M.buf = b; res(true); }, no = () => res(false); const pr = M.ctx.decodeAudioData(M.bytes.slice(0), ok, no); if (pr && pr.catch) pr.catch(() => {}); } catch (e) { res(false); } });
+  // every tap: wake the sound system (iPhones only allow this from a tap)
+  const unlock = () => { if (!g.song) return;
+    try { if (M.ctx && M.ctx.state !== 'running') M.ctx.resume(); } catch (e) {}
+    try { if (!M.hush) { M.hush = new Audio(silentUri()); M.hush.loop = true; M.hush.setAttribute('playsinline', ''); } if (M.hush.paused) M.hush.play().catch(() => {}); } catch (e) {}
+    if (!M.buf && U.song && !M.el) { M.el = new Audio(); M.el.preload = 'auto'; M.el.setAttribute('playsinline', ''); M.el.src = U.song; try { M.el.load(); } catch (e) {} } };
+  const stopSong = () => { M.on = false; M.clock = null; if (M.src) { try { M.src.stop(); } catch (e) {} try { M.src.disconnect(); } catch (e) {} M.src = null; } if (M.el) { try { M.el.pause(); } catch (e) {} } };
+  const startSong = () => { if (!g.song) return; unlock(); stopSong();
+    if (M.ctx && M.buf) { try { const sn = M.ctx.createBufferSource(); sn.buffer = M.buf; sn.connect(M.ctx.destination); const at = M.ctx.currentTime + 0.03; sn.start(at); M.src = sn; M.on = true; M.clock = () => M.ctx && M.ctx.state === 'running' ? M.ctx.currentTime - at : null; return; } catch (e) {} }
+    if (M.el) { try { M.el.currentTime = 0; } catch (e) {} M.el.play().catch(() => {}); M.on = true; M.clock = () => M.el && !M.el.paused && M.el.currentTime > 0.05 ? M.el.currentTime : null; } };
   const drop = g.song ? (g.song.drop || 8) : 5;
   const pal = `<i class="pal ${esc(from.pal || '')}"></i>`;
   const cols = ['#4B5741', '#A9B598', '#E8C4CE', '#6E4453', '#F6E39A', '#C4D4E6', '#D9DDCB'];
@@ -1267,9 +1286,8 @@ function playGift(g, preview){
   const img = (k, cls, alt) => U[k] ? `<img class="${cls}" src="${U[k]}" alt="${esc(alt || '')}">` : '';
   const HINT = ['Go on, give it a tap', 'Ooh, something’s in there…', 'Almost there!'];
   const box = `<span class="giftbox"><i></i><i></i><i></i><i></i><i></i></span>`;
-  const stopAudio = () => { if (audio) { try { audio.pause(); } catch (e) {} } };
-  const close = () => { if (closed) return; closed = true; cancelAnimationFrame(raf); stopAudio(); if (audio) { audio.removeAttribute('src'); audio = null; } document.removeEventListener('visibilitychange', onVis); ov.remove(); if (route.name === 'gift') go(preview ? 'gifts' : 'home'); else render(); };
-  const onVis = () => { if (!audio) return; if (document.visibilityState !== 'visible') { wasPlaying = !audio.paused; audio.pause(); } else if (wasPlaying && step >= 3) audio.play().catch(() => {}); };
+  const close = () => { if (closed) return; closed = true; cancelAnimationFrame(raf); stopSong(); if (M.hush) { try { M.hush.pause(); } catch (e) {} } if (M.el) { M.el.removeAttribute('src'); M.el = null; } if (M.ctx) { try { M.ctx.close(); } catch (e) {} M.ctx = null; } document.removeEventListener('visibilitychange', onVis); ov.remove(); if (route.name === 'gift') go(preview ? 'gifts' : 'home'); else render(); };
+  const onVis = () => { if (!g.song) return; const hid = document.visibilityState !== 'visible'; try { if (M.ctx) { if (hid) M.ctx.suspend(); else if (M.on) M.ctx.resume(); } } catch (e) {} try { if (M.hush) { if (hid) M.hush.pause(); else if (M.on) M.hush.play().catch(() => {}); } } catch (e) {} try { if (M.el && !M.src) { if (hid) M.el.pause(); else if (M.on && !M.el.ended) M.el.play().catch(() => {}); } } catch (e) {} };
   document.addEventListener('visibilitychange', onVis);
   const ticket = () => { const names = [from, to].map(u => (u.name || '').toUpperCase()).filter(Boolean).join(' + '); const acts = (g.lineup || '').replace(/^with\s+/i, '').split(/\s*[·,|\/]\s*|\s+\+\s+/).filter(Boolean);
     const d = g.date ? parseDate(g.date) : null; const left = g.date ? daysBetween(todayIn(me), g.date) : null;
@@ -1283,25 +1301,25 @@ function playGift(g, preview){
       <button class="gdone" data-g="close">Done</button>`; };
   const show = n => { step = n; since = Date.now(); ov.dataset.step = n; ov.classList.toggle('dark', n === 5);
     const x = `<button class="gx" data-g="close" aria-label="Close">✕</button>${preview ? '<span class="gprev">Preview · only you see this</span>' : ''}`;
-    ov.innerHTML = x + (
-      n === 0 ? `<button class="gfull" data-g="next"><span class="gbig a-fade">What’s this?</span><span class="gfoot">${g.song ? `<span class="gsound a-fade2"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>Turn your sound on</span>` : ''}<span class="ghint" id="g-hint">${ready ? 'Tap to find out' : 'One second…'}</span></span></button>`
+    const html = x + (
+      n === 0 ? `<button class="gfull" data-g="next"><span class="gbig a-fade">What’s this?</span><span class="gfoot">${g.song ? `<span class="gsound a-fade2"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>Turn your sound on</span>` : ''}<span class="ghint" id="g-hint">${ready ? 'Tap to find out' : 'One second…'}</span>${preview && g.song ? '<span class="l" id="g-snd"></span>' : ''}</span></button>`
       : n === 2 ? `<div class="gpresent a-fade"><i class="pal ${esc(from.pal || '')} gpal"></i><div class="gfrom">A present from ${esc(from.name || '')}</div><div class="ghint2" id="g-hint2">${HINT[0]}</div></div><button class="gboxbtn s0" data-g="tap" aria-label="Tap the present">${box}</button><div class="gpips"><i></i><i></i><i></i></div>`
       : n === 3 ? confetti() + `<div class="gfull"><span class="gbig xl a-pop">${esc(g.line1 || 'Surprise!')}</span></div>`
       : n === 4 ? `<div class="gfull"><span class="gbig a-fade">${esc(g.line2 || '')}</span></div>`
       : n === 5 ? `<button class="gfull left" data-g="next">${img('poster', 'gposter a-fade', g.name)}<span class="gname a-slam">${esc(g.name)}</span>${g.lineup ? `<span class="glineup a-fade3">${esc(g.lineup)}</span>` : ''}</button><div class="gtap a-fade4">Tap anywhere</div>`
       : n === 6 ? `<button class="gfull" data-g="next"><span class="gbig a-fade">${esc(g.closing || 'See you there!').replace(/\s+(\S+\s+\S+)$/, '<br>$1')}</span><span class="glove a-fade2">${pal} love, ${esc(from.name || '')}</span>${img('photo', 'gphoto a-fade3', 'The two of you')}<span class="ghint a-breathe" style="margin-top:26px">Tap for your ticket</span></button>`
-      : `<div class="gscroll">${ticket()}</div>`); };
+      : `<div class="gscroll">${ticket()}</div>`); ov.innerHTML = html; sndNote(); };
   const runTimed = () => { const t0 = performance.now();
-    const tick = () => { if (closed || step > 4) return; const t = audio && !audio.paused && audio.currentTime > 0.05 ? audio.currentTime : (performance.now() - t0) / 1000;
+    const tick = () => { if (closed || step > 4) return; const mt = M.clock ? M.clock() : null; const t = mt != null && mt > 0 ? mt : (performance.now() - t0) / 1000;
       if (step === 3 && t >= drop / 2) show(4); if (step === 4 && t >= drop - 0.12) { show(5); opened(); return; } raf = requestAnimationFrame(tick); }; raf = requestAnimationFrame(tick); };
   const opened = () => { if (preview) return; const cur = Store.get('gifts', g.id); if (cur && !cur.openedAt) Store.put('gifts', Object.assign({}, cur, { openedAt: Date.now() })); };
   ov.addEventListener('click', async e => { const el = e.target.closest('[data-g]'); if (!el) return; const k = el.dataset.g;
     if (k === 'close') return close();
-    if (k === 'next') { if (step === 0) { if (!ready) return; if (U.song && !audio) { audio = new Audio(U.song); audio.preload = 'auto'; audio.muted = true; audio.play().then(() => { if (step < 3 && audio) { audio.pause(); audio.currentTime = 0; audio.muted = false; } }).catch(() => { if (audio) audio.muted = false; }); } return show(2); }
+    if (k === 'next') { if (step === 0) { if (!ready) return; unlock(); return show(2); }
       if (Date.now() - since < 900) return; return show(step + 1); }
-    if (k === 'tap') { taps++; if (taps < 3) { el.className = 'gboxbtn s' + taps; const h = $('#g-hint2'); if (h) h.textContent = HINT[taps]; ov.querySelectorAll('.gpips i').forEach((p, i) => p.classList.toggle('on', i < taps)); return; }
-      taps = 0; if (audio) { try { audio.muted = false; audio.currentTime = 0; } catch (err) {} audio.play().catch(() => {}); } show(3); return runTimed(); }
-    if (k === 'again') { cancelAnimationFrame(raf); stopAudio(); if (audio) { try { audio.currentTime = 0; } catch (err) {} } taps = 0; return show(2); }
+    if (k === 'tap') { taps++; if (taps < 3) { unlock(); el.className = 'gboxbtn s' + taps; const h = $('#g-hint2'); if (h) h.textContent = HINT[taps]; ov.querySelectorAll('.gpips i').forEach((p, i) => p.classList.toggle('on', i < taps)); return; }
+      taps = 0; startSong(); show(3); return runTimed(); }
+    if (k === 'again') { cancelAnimationFrame(raf); stopSong(); taps = 0; return show(2); }
     if (k === 'cal') { if (preview) return toast('In the preview this does nothing — on ' + (to.name || 'their') + '\'s phone it adds the date to your calendar');
       if (!Store.get('moments', 'plan_' + g.id)) await Store.put('moments', { id: 'plan_' + g.id, kind: 'plan', title: g.name + (g.place ? ' · ' + g.place : ''), date: g.date, time: '', who: 'both', hidden: false, note: '', authorId: me.id, createdAt: Date.now(), tripId: (D.tripForDate(g.date) || {}).id || '' });
       el.disabled = true; el.textContent = 'In our calendar ✓'; return; } });
@@ -1309,7 +1327,9 @@ function playGift(g, preview){
   // get the pictures, the song and the lettering onto the phone before the first tap, so nothing lags behind the music
   (async () => { const wait = (p, ms) => Promise.race([p, new Promise(r => setTimeout(r, ms))]);
     const pic = async k => { if (!g[k] || !g[k].asset) return; const u = await Store.blobUrl(g[k].asset).catch(() => null); if (!u) return; U[k] = u; const im = new Image(); im.src = u; if (im.decode) await im.decode().catch(() => {}); };
-    const song = async () => { if (!g.song || !g.song.asset) return; const u = await Store.blobUrl(g.song.asset).catch(() => null); if (u) U.song = u; };
+    const song = async () => { if (!g.song || !g.song.asset) return; let b = await Store.blob(g.song.asset).catch(() => null); if (!b) { M.state = 'failed'; return sndNote(); }
+      if (!/^audio\//.test(b.type || '')) b = new Blob([b], { type: /\.(m4a|aac|mp4)$/i.test(g.song.asset) ? 'audio/mp4' : /\.wav$/i.test(g.song.asset) ? 'audio/wav' : 'audio/mpeg' });
+      U.song = URL.createObjectURL(b); try { M.bytes = await b.arrayBuffer(); } catch (e) {} M.state = (await decode()) ? 'ready' : 'fallback'; sndNote(); };
     await wait(Promise.all([pic('poster'), pic('photo'), song(), document.fonts && document.fonts.load ? document.fonts.load('78px Anton').catch(() => {}) : null]), 15000);
     ready = true; const h = $('#g-hint'); if (h && step === 0) { h.textContent = 'Tap to find out'; h.classList.add('a-breathe'); } })();
 }
@@ -2597,7 +2617,7 @@ const APP_VERSION = '2.17'; const WN_VERSIONS = ['2.10', '2.11', '2.12', '2.13',
 // V2.16.1: a new version was deployed while the app was open (iPhone keeps Home Screen apps running, so a tapped
 // notification brings back the old page). Each time the app opens or comes back, check version.json and reload into
 // the new one — unless you're in the middle of something, then offer it. APP_BUILD must match app/version.json.
-const APP_BUILD = '2.18';
+const APP_BUILD = '2.18.1';
 const verNewer = (a, b) => { const x = String(a || '').split('.').map(n => +n || 0), y = String(b || '').split('.').map(n => +n || 0); for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; };
 async function checkUpdate(){
   if (!location.protocol.startsWith('http')) return;
